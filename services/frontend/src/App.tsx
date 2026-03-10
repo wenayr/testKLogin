@@ -1,115 +1,99 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import './App.css';
-
-interface Task {
-  id: number;
-  title: string;
-  completed: boolean;
-}
-
-declare const process: { env: { API_URL?: string } };
-const API_URL = process.env.API_URL || 'http://localhost:3001';
+import { useCounter } from './useCounter';
 
 const App: React.FC = () => {
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [newTaskTitle, setNewTaskTitle] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { counter, history, rpcReady, increment, decrement, reset, countWithCallback } = useCounter();
+  const [customValue, setCustomValue] = useState('');
+  const [counting, setCounting] = useState(false);
 
-  // Загрузка задач при монтировании
-  useEffect(() => {
-    fetchTasks();
-  }, []);
-
-  const fetchTasks = async () => {
-    try {
-      setLoading(true);
-      setError(null);
-      const response = await fetch(`${API_URL}/api/tasks`);
-      if (!response.ok) throw new Error('Failed to fetch tasks');
-      const data = await response.json();
-      setTasks(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unknown error');
-    } finally {
-      setLoading(false);
-    }
+  const handleIncrement = async () => {
+    await increment(1);
   };
 
-  const addTask = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newTaskTitle.trim()) return;
-
-    try {
-      setError(null);
-      const response = await fetch(`${API_URL}/api/tasks`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: newTaskTitle })
-      });
-      if (!response.ok) throw new Error('Failed to create task');
-      const newTask = await response.json();
-      setTasks([...tasks, newTask]);
-      setNewTaskTitle('');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unknown error');
-    }
+  const handleDecrement = async () => {
+    await decrement(1);
   };
 
-  const toggleTask = async (id: number, completed: boolean) => {
-    try {
-      setError(null);
-      const response = await fetch(`${API_URL}/api/tasks/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ completed })
-      });
-      if (!response.ok) throw new Error('Failed to update task');
-      const updatedTask = await response.json();
-      setTasks(tasks.map(task => task.id === id ? updatedTask : task));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unknown error');
-    }
+  const handleReset = async () => {
+    await reset();
   };
+
+  const handleCustomIncrement = async () => {
+    const value = parseInt(customValue);
+    if (isNaN(value)) return;
+
+    if (value > 0) {
+      await increment(value);
+    } else if (value < 0) {
+      await decrement(Math.abs(value));
+    }
+    setCustomValue('');
+  };
+
+  const handleCountWithCallback = async () => {
+    const target = parseInt(customValue);
+    if (isNaN(target)) return;
+
+    setCounting(true);
+
+    // Use callback to receive intermediate values
+    await countWithCallback(target, (current) => {
+      console.log('Counting:', current);
+    });
+
+    setCounting(false);
+    setCustomValue('');
+  };
+
+  if (!rpcReady) {
+    return <div className="container"><p>Connecting to RPC...</p></div>;
+  }
 
   return (
     <div className="container">
-      <h1>TODO App</h1>
+      <h1>Counter App with RPC</h1>
 
-      {error && <div className="error">Ошибка: {error}</div>}
+      <div className="counter-display">
+        <h2>{counter}</h2>
+      </div>
 
-      <form onSubmit={addTask} className="task-form">
+      <div className="button-group">
+        <button onClick={handleDecrement} disabled={counting}>-1</button>
+        <button onClick={handleReset} disabled={counting}>Reset</button>
+        <button onClick={handleIncrement} disabled={counting}>+1</button>
+      </div>
+
+      <div className="custom-controls">
         <input
-          type="text"
-          value={newTaskTitle}
-          onChange={(e) => setNewTaskTitle(e.target.value)}
-          placeholder="Введите новую задачу..."
+          type="number"
+          value={customValue}
+          onChange={(e) => setCustomValue(e.target.value)}
+          placeholder="Enter value..."
+          disabled={counting}
         />
-        <button type="submit">
-          Добавить
+        <button onClick={handleCustomIncrement} disabled={counting || !customValue}>
+          Add/Subtract
         </button>
-      </form>
+        <button onClick={handleCountWithCallback} disabled={counting || !customValue}>
+          Count to Value (with callback)
+        </button>
+      </div>
 
-      {loading ? (
-        <p className="loading">Загрузка...</p>
-      ) : (
-        <div className="task-list">
-          {tasks.map(task => (
-            <div key={task.id} className={`task-item ${task.completed ? 'completed' : ''}`}>
-              <input
-                type="checkbox"
-                checked={task.completed}
-                onChange={(e) => toggleTask(task.id, e.target.checked)}
-              />
-              <span>{task.title}</span>
+      {counting && <p className="counting-status">Counting in progress...</p>}
+
+      <div className="history-section">
+        <h3>History ({history.length} actions)</h3>
+        <div className="history-list">
+          {history.slice().reverse().map((item, index) => (
+            <div key={index} className="history-item">
+              <span className="action">{item.action}</span>
+              <span className="value">→ {item.value}</span>
+              <span className="time">{new Date(item.timestamp).toLocaleTimeString()}</span>
             </div>
           ))}
         </div>
-      )}
-
-      {tasks.length === 0 && !loading && (
-        <p className="empty-state">Нет задач. Добавьте первую!</p>
-      )}
+      </div>
     </div>
   );
 };

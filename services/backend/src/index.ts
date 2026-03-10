@@ -1,69 +1,120 @@
-import express, { Request, Response } from 'express';
-import cors from 'cors';
+import express from 'express';
+import { createServer } from 'http';
+import { Server } from 'socket.io';
+import { createRpcServerAuto, UseListen } from "wenay-common2";
 
 const app = express();
+const httpServer = createServer(app);
+const io = new Server(httpServer, {
+  cors: {
+    origin: "*",
+    methods: ["GET", "POST"]
+  }
+});
+
 const PORT = process.env.PORT || 3001;
 
-// Middleware
-app.use(cors());
-app.use(express.json());
+// In-memory state
+let counter = 0;
+const history: { action: string; value: number; timestamp: number }[] = [];
 
-// Task interface
-interface Task {
-  id: number;
-  title: string;
-  completed: boolean;
+// Event system for real-time updates
+const [sendCounterUpdate, listenCounterUpdate] = UseListen<[{ counter: number; action: string }]>();
+
+// Build RPC Facade
+function buildFacade() {
+  return {
+    // Get current counter value
+    getCounter: () => counter,
+
+    // Get history
+    getHistory: () => history,
+
+    // Increment counter
+    increment: (amount: number = 1) => {
+      counter += amount;
+      const event = { action: `+${amount}`, value: counter, timestamp: Date.now() };
+      history.push(event);
+
+      // Notify all connected clients
+      sendCounterUpdate({ counter, action: `+${amount}` });
+
+      return counter;
+    },
+
+    // Decrement counter
+    decrement: (amount: number = 1) => {
+      counter -= amount;
+      const event = { action: `-${amount}`, value: counter, timestamp: Date.now() };
+      history.push(event);
+
+      // Notify all connected clients
+      sendCounterUpdate({ counter, action: `-${amount}` });
+
+      return counter;
+    },
+
+    // Reset counter
+    reset: () => {
+      counter = 0;
+      const event = { action: 'reset', value: counter, timestamp: Date.now() };
+      history.push(event);
+
+      // Notify all connected clients
+      sendCounterUpdate({ counter, action: 'reset' });
+
+      return counter;
+    },
+
+    // Stream example: count with callback
+    countWithCallback: async (target: number, cb: (current: number) => void) => {
+      const start = counter;
+      const step = target > start ? 1 : -1;
+
+      for (let i = start; step > 0 ? i <= target : i >= target; i += step) {
+        counter = i;
+        cb(i);
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+
+      const event = { action: `count to ${target}`, value: counter, timestamp: Date.now() };
+      history.push(event);
+      sendCounterUpdate({ counter, action: `counted to ${target}` });
+
+      return counter;
+    },
+
+    // Events subscription
+    events: {
+      listenCounterUpdate
+    }
+  };
 }
 
-// In-memory storage
-let tasks: Task[] = [];
-let nextId = 1;
+// Socket.IO connection handler
+io.on('connection', (socket) => {
+  console.log('Client connected:', socket.id);
 
-// Routes
+  // Create unsubscribe trigger for memory cleanup
+  const [stop, listenStop] = UseListen<[]>();
+  socket.on('disconnect', () => {
+    console.log('Client disconnected:', socket.id);
+    stop();
+  });
 
-// GET /api/tasks - получить список всех задач
-app.get('/api/tasks', (req: Request, res: Response) => {
-  res.json(tasks);
+  // Initialize RPC channel
+  createRpcServerAuto({
+    socket,
+    socketKey: "counterAPI",
+    object: buildFacade(),
+    disconnectListen: listenStop,
+    debug: process.env.DEV === 'true',
+  });
 });
 
-// POST /api/tasks - создать новую задачу
-app.post('/api/tasks', (req: Request, res: Response) => {
-  const { title } = req.body;
-
-  if (!title || typeof title !== 'string') {
-    return res.status(400).json({ error: 'Title is required and must be a string' });
-  }
-
-  const newTask: Task = {
-    id: nextId++,
-    title,
-    completed: false
-  };
-
-  tasks.push(newTask);
-  res.status(201).json(newTask);
+httpServer.listen(PORT, () => {
+  console.log(`Backend server with RPC is running on http://localhost:${PORT}`);
 });
 
-// PUT /api/tasks/:id - изменить статус задачи
-app.put('/api/tasks/:id', (req: Request, res: Response) => {
-  // @ts-ignore
-  const id = parseInt(req.params.id);
-  const { completed } = req.body;
-
-  if (typeof completed !== 'boolean') {
-    return res.status(400).json({ error: 'Completed must be a boolean' });
-  }
-
-  const task = tasks.find(t => t.id === id);
-
-  if (!task) {
-    return res.status(404).json({ error: 'Task not found' });
-  }
-
-  task.completed = completed;
-  res.json(task);
-});
-
-app.listen(PORT, () => {
-  console.log(`Backend server is running on http://localhost:${PORT}`);
-});
+// Export facade type for frontend
+export type CounterFacade = ReturnType<typeof buildFacade>;
